@@ -8,6 +8,7 @@ import joblib
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 MODEL_DIR = Path(__file__).resolve().parent.parent
+PREPROCESSING_ENABLED = True # False
 TARGET_COLUMN = "Rented Bike Count"
 DATE_COLUMN = "Date"
 FEATURE_COLUMNS = [
@@ -86,34 +87,42 @@ def preprocess_features(
 
     dates = parse_dates(dataframe[DATE_COLUMN])
 
-    features = dataframe[
-        [column for column in FEATURE_COLUMNS if column != DATE_COLUMN]
-    ].copy()
-    weekday = dates.dt.day_of_week
-    day_of_year = dates.dt.day_of_year
-    days_in_year = np.where(dates.dt.is_leap_year, 366, 365)
-    weekday_angle = 2 * np.pi * weekday / 7
-    year_angle = 2 * np.pi * (day_of_year - 1) / days_in_year
-    features["Weekday_sin"] = np.sin(weekday_angle)
-    features["Weekday_cos"] = np.cos(weekday_angle)
-    features["DayOfYear_sin"] = np.sin(year_angle)
-    features["DayOfYear_cos"] = np.cos(year_angle)
-    features["IsWeekend"] = (weekday >= 5).astype(np.float64)
+    if PREPROCESSING_ENABLED:
+        features = dataframe[
+            [column for column in FEATURE_COLUMNS if column != DATE_COLUMN]
+        ].copy()
+        weekday = dates.dt.day_of_week
+        day_of_year = dates.dt.day_of_year
+        days_in_year = np.where(dates.dt.is_leap_year, 366, 365)
+        weekday_angle = 2 * np.pi * weekday / 7
+        year_angle = 2 * np.pi * (day_of_year - 1) / days_in_year
+        features["Weekday_sin"] = np.sin(weekday_angle)
+        features["Weekday_cos"] = np.cos(weekday_angle)
+        features["DayOfYear_sin"] = np.sin(year_angle)
+        features["DayOfYear_cos"] = np.cos(year_angle)
+        features["IsWeekend"] = (weekday >= 5).astype(np.float64)
+        numeric_columns = NUMERIC_INPUT_COLUMNS + DATE_FEATURE_COLUMNS
+    else:
+        features = dataframe[FEATURE_COLUMNS].copy()
+        features[DATE_COLUMN] = dates.map(lambda value: value.toordinal())
+        numeric_columns = NUMERIC_INPUT_COLUMNS + [DATE_COLUMN]
 
     for column in CATEGORICAL_COLUMNS:
         features[column] = (
             features[column].astype("string").fillna("Unknown").astype(str)
         )
 
-    numeric_columns = NUMERIC_INPUT_COLUMNS + DATE_FEATURE_COLUMNS
     features[numeric_columns] = features[numeric_columns].apply(
         pd.to_numeric, errors="coerce"
     )
-    features[numeric_columns] = (
-        features[numeric_columns]
-        .fillna(features[numeric_columns].median())
-        .fillna(0)
-    )
+    if PREPROCESSING_ENABLED:
+        features[numeric_columns] = (
+            features[numeric_columns]
+            .fillna(features[numeric_columns].median())
+            .fillna(0)
+        )
+    else:
+        features[numeric_columns] = features[numeric_columns].fillna(0)
 
     features = pd.get_dummies(
         features,
@@ -163,6 +172,7 @@ def main() -> None:
     dataframe = load_dataset()
     X, y, feature_names = preprocess_data(dataframe)
     joblib.dump(feature_names, MODEL_DIR / "feature_names.pkl")
+    joblib.dump(PREPROCESSING_ENABLED, MODEL_DIR / "preprocessing_enabled.pkl")
 
     # 모델 학습 (Linear Regression, Kernel Ridge Regression, Random Forest Regression)
     from sklearn.model_selection import train_test_split
@@ -170,19 +180,22 @@ def main() -> None:
     from sklearn.linear_model import LinearRegression
     from sklearn.kernel_ridge import KernelRidge
     from sklearn.ensemble import RandomForestRegressor
-    from sklearn.preprocessing import StandardScaler
     from sklearn.ensemble import StackingRegressor
     from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+    if PREPROCESSING_ENABLED:
+        from sklearn.preprocessing import StandardScaler
 
     # seperate train and validation data
     X_train, X_val, y_train, y_val = train_test_split(
         X, y, test_size=0.2, random_state=42
     )
 
-    scaler = StandardScaler()
-    X_train = scaler.fit_transform(X_train)
-    X_val = scaler.transform(X_val)
-    joblib.dump(scaler, MODEL_DIR / "StandardScaler.pkl")
+    if PREPROCESSING_ENABLED:
+        scaler = StandardScaler()
+        X_train = scaler.fit_transform(X_train)
+        X_val = scaler.transform(X_val)
+        joblib.dump(scaler, MODEL_DIR / "StandardScaler.pkl")
     usage_thresholds = np.quantile(y_train, [0.25, 0.75]).tolist()
     joblib.dump(usage_thresholds, MODEL_DIR / "usage_thresholds.pkl")
 

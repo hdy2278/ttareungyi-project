@@ -8,6 +8,7 @@ from main import (
     DATE_COLUMN,
     FEATURE_COLUMNS,
     MODEL_DIR,
+    PREPROCESSING_ENABLED,
     load_dataset,
     parse_dates,
     preprocess_features,
@@ -22,9 +23,9 @@ MODEL_PRIORITY = (
     "Kernel Ridge Regression",
 )
 ARTIFACT_FILES = (
-    "StandardScaler.pkl",
     "feature_names.pkl",
     "usage_thresholds.pkl",
+    "preprocessing_enabled.pkl",
 )
 
 
@@ -74,12 +75,33 @@ def load_resources():
         print("모델 파일을 찾을 수 없습니다:")
         for filename in missing_files:
             print(f"  - {filename}")
-        print("프로젝트 루트에서 `python source\\main.py`를 먼저 실행해 주세요.")
+        print("프로젝트 루트에서 `python main.py`를 먼저 실행해 주세요.")
         return None
 
     model_name = available_models[0]
+    artifact_preprocessing_enabled = joblib.load(
+        MODEL_DIR / "preprocessing_enabled.pkl"
+    )
+    if not isinstance(artifact_preprocessing_enabled, bool):
+        raise ValueError("preprocessing_enabled.pkl의 값이 올바르지 않습니다.")
+    if artifact_preprocessing_enabled != PREPROCESSING_ENABLED:
+        raise ValueError(
+            "학습 시 전처리 설정과 현재 PREPROCESSING_ENABLED 값이 다릅니다. "
+            "현재 설정으로 모델을 다시 학습해 주세요."
+        )
+
+    if PREPROCESSING_ENABLED and not (MODEL_DIR / "StandardScaler.pkl").is_file():
+        print("모델 파일을 찾을 수 없습니다:")
+        print("  - StandardScaler.pkl")
+        print("프로젝트 루트에서 `python main.py`를 먼저 실행해 주세요.")
+        return None
+
     model = joblib.load(MODEL_DIR / f"{model_name}.pkl")
-    scaler = joblib.load(MODEL_DIR / "StandardScaler.pkl")
+    scaler = (
+        joblib.load(MODEL_DIR / "StandardScaler.pkl")
+        if PREPROCESSING_ENABLED
+        else None
+    )
     feature_names = joblib.load(MODEL_DIR / "feature_names.pkl")
     usage_thresholds = np.asarray(
         joblib.load(MODEL_DIR / "usage_thresholds.pkl"),
@@ -171,8 +193,8 @@ def main() -> int:
     if transformed_names != feature_names:
         raise ValueError("입력 피처 순서가 학습 피처 순서와 일치하지 않습니다.")
 
-    scaled_features = scaler.transform(features)
-    prediction = float(predict_non_negative(model, scaled_features)[0])
+    model_features = scaler.transform(features) if scaler is not None else features
+    prediction = float(predict_non_negative(model, model_features)[0])
     predicted_count = max(0, int(round(prediction)))
     if predicted_count < thresholds[0]:
         usage_level = "낮은 편"

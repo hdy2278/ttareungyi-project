@@ -7,8 +7,11 @@ import joblib
 
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
+MODEL_DIR = Path(__file__).resolve().parent.parent
 TARGET_COLUMN = "Rented Bike Count"
+DATE_COLUMN = "Date"
 FEATURE_COLUMNS = [
+    DATE_COLUMN,
     "Hour",
     "Temperature(C)",
     "Humidity(%)",
@@ -17,7 +20,19 @@ FEATURE_COLUMNS = [
     "Snowfall(cm)",
     "Seasons",
     "Holiday",
-    "Functioning Day",
+]
+DATE_FEATURE_COLUMNS = [
+    "Weekday_sin",
+    "Weekday_cos",
+    "DayOfYear_sin",
+    "DayOfYear_cos",
+    "IsWeekend",
+]
+CATEGORICAL_COLUMNS = ("Seasons", "Holiday")
+NUMERIC_INPUT_COLUMNS = [
+    column
+    for column in FEATURE_COLUMNS
+    if column != DATE_COLUMN and column not in CATEGORICAL_COLUMNS
 ]
 REQUIRED_COLUMNS = set(FEATURE_COLUMNS + [TARGET_COLUMN])
 
@@ -45,35 +60,52 @@ def load_dataset() -> pd.DataFrame:
     )
 
 
-def preprocess_data(
-    dataframe: pd.DataFrame,
-) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    missing_columns = set(FEATURE_COLUMNS + [TARGET_COLUMN]).difference(
-        dataframe.columns
+def parse_dates(date_values: pd.Series) -> pd.Series:
+    date_values = date_values.astype("string").str.strip()
+    dates = pd.to_datetime(date_values, format="%d/%m/%Y", errors="coerce")
+    invalid_dates = dates.isna()
+    dates.loc[invalid_dates] = pd.to_datetime(
+        date_values.loc[invalid_dates],
+        format="%Y/%m/%d",
+        errors="coerce",
     )
+    if dates.isna().any():
+        raise ValueError(
+            f"{DATE_COLUMN} must use DD/MM/YYYY or YYYY/MM/DD format."
+        )
+    return dates
+
+
+def preprocess_features(
+    dataframe: pd.DataFrame,
+    feature_names: list[str] | None = None,
+) -> tuple[np.ndarray, list[str]]:
+    missing_columns = set(FEATURE_COLUMNS).difference(dataframe.columns)
     if missing_columns:
         raise ValueError(f"Dataset is missing required columns: {sorted(missing_columns)}")
 
-    target = pd.to_numeric(dataframe[TARGET_COLUMN], errors="coerce")
-    if target.isna().any():
-        raise ValueError(f"{TARGET_COLUMN} contains missing or invalid values.")
+    dates = parse_dates(dataframe[DATE_COLUMN])
 
-    features = dataframe[FEATURE_COLUMNS].copy()
+    features = dataframe[
+        [column for column in FEATURE_COLUMNS if column != DATE_COLUMN]
+    ].copy()
+    weekday = dates.dt.day_of_week
+    day_of_year = dates.dt.day_of_year
+    days_in_year = np.where(dates.dt.is_leap_year, 366, 365)
+    weekday_angle = 2 * np.pi * weekday / 7
+    year_angle = 2 * np.pi * (day_of_year - 1) / days_in_year
+    features["Weekday_sin"] = np.sin(weekday_angle)
+    features["Weekday_cos"] = np.cos(weekday_angle)
+    features["DayOfYear_sin"] = np.sin(year_angle)
+    features["DayOfYear_cos"] = np.cos(year_angle)
+    features["IsWeekend"] = (weekday >= 5).astype(np.float64)
 
-    categorical_columns = [
-        column
-        for column in ("Seasons", "Holiday", "Functioning Day")
-    ]
-    for column in categorical_columns:
+    for column in CATEGORICAL_COLUMNS:
         features[column] = (
             features[column].astype("string").fillna("Unknown").astype(str)
         )
 
-    numeric_columns = [
-        column
-        for column in FEATURE_COLUMNS
-        if column not in categorical_columns
-    ]
+    numeric_columns = NUMERIC_INPUT_COLUMNS + DATE_FEATURE_COLUMNS
     features[numeric_columns] = features[numeric_columns].apply(
         pd.to_numeric, errors="coerce"
     )
@@ -85,17 +117,44 @@ def preprocess_data(
 
     features = pd.get_dummies(
         features,
-        columns=categorical_columns,
+        columns=list(CATEGORICAL_COLUMNS),
         dtype=np.float64,
     )
+    if feature_names is not None:
+        features = features.reindex(columns=feature_names, fill_value=0)
+
     feature_names = features.columns.tolist()
     X = features.to_numpy(dtype=np.float64)
-    y = target.to_numpy(dtype=np.float64)
 
-    if not np.isfinite(X).all() or not np.isfinite(y).all():
-        raise ValueError("Preprocessed features or target contain non-finite values.")
+    if not np.isfinite(X).all():
+        raise ValueError("Preprocessed features contain non-finite values.")
+
+    return X, feature_names
+
+
+def preprocess_data(
+    dataframe: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    if TARGET_COLUMN not in dataframe.columns:
+        raise ValueError(f"Dataset is missing required column: {TARGET_COLUMN}")
+
+    target = pd.to_numeric(dataframe[TARGET_COLUMN], errors="coerce")
+    if target.isna().any():
+        raise ValueError(f"{TARGET_COLUMN} contains missing or invalid values.")
+
+    X, feature_names = preprocess_features(dataframe)
+    y = target.to_numpy(dtype=np.float64)
+    if not np.isfinite(y).all():
+        raise ValueError(f"{TARGET_COLUMN} contains non-finite values.")
 
     return X, y, feature_names
+
+
+def predict_non_negative(model, features: np.ndarray) -> np.ndarray:
+    predictions = np.asarray(model.predict(features), dtype=np.float64)
+    if not np.isfinite(predictions).all():
+        raise ValueError("Model returned non-finite predictions.")
+    return np.maximum(predictions, 0.0)
 
 
 def main() -> None:
@@ -103,6 +162,7 @@ def main() -> None:
     # 데이터 프리프로세싱 
     dataframe = load_dataset()
     X, y, feature_names = preprocess_data(dataframe)
+    joblib.dump(feature_names, MODEL_DIR / "feature_names.pkl")
 
     # 모델 학습 (Linear Regression, Kernel Ridge Regression, Random Forest Regression)
     from sklearn.model_selection import train_test_split
@@ -122,7 +182,9 @@ def main() -> None:
     scaler = StandardScaler()
     X_train = scaler.fit_transform(X_train)
     X_val = scaler.transform(X_val)
-    joblib.dump(scaler, "StandardScaler.pkl")
+    joblib.dump(scaler, MODEL_DIR / "StandardScaler.pkl")
+    usage_thresholds = np.quantile(y_train, [0.25, 0.75]).tolist()
+    joblib.dump(usage_thresholds, MODEL_DIR / "usage_thresholds.pkl")
 
     # train the model
     models = {
@@ -140,13 +202,13 @@ def main() -> None:
 
     for model, model_name in models.items():
         model.fit(X_train, y_train)
-        joblib.dump(model, f"{model_name}.pkl")
+        joblib.dump(model, MODEL_DIR / f"{model_name}.pkl")
 
     evaluate_results = []
     predictions = {}
     for model_name in models.values():
-        model = joblib.load(f"{model_name}.pkl")
-        y_pred = model.predict(X_val)
+        model = joblib.load(MODEL_DIR / f"{model_name}.pkl")
+        y_pred = predict_non_negative(model, X_val)
         predictions[model_name] = y_pred
         evaluate_results.append(
             (

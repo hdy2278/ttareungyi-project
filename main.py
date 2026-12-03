@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import numpy as np
@@ -110,6 +111,8 @@ def main() -> None:
     from sklearn.kernel_ridge import KernelRidge
     from sklearn.ensemble import RandomForestRegressor
     from sklearn.preprocessing import StandardScaler
+    from sklearn.ensemble import StackingRegressor
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
     # seperate train and validation data
     X_train, X_val, y_train, y_val = train_test_split(
@@ -126,35 +129,89 @@ def main() -> None:
         LinearRegression(): "Linear Regression",
         KernelRidge(): "Kernel Ridge Regression",
         RandomForestRegressor(random_state=42): "Random Forest Regression",
+        StackingRegressor(
+            estimators=[
+                ("linear", LinearRegression()),
+                ("kernel_ridge", KernelRidge()),
+                ("random_forest", RandomForestRegressor(random_state=42)),
+            ]
+        ): "Stacking Regressor"
     }
 
-    training_results = []
-    params = []
-    for model in models:
-        model_name = models[model]
+    for model, model_name in models.items():
         model.fit(X_train, y_train)
-        y_pred = model.predict(X_val)
-        mse = np.mean((y_val - y_pred) ** 2)
-        training_results.append((model_name, mse))
-        # save model parameter using joblib
-        params.append(joblib.dump(model, f"{model_name}.pkl"))
+        joblib.dump(model, f"{model_name}.pkl")
 
-    # evaluation process
     evaluate_results = []
-    for model in models:
-        # load the paramter
-        model_name = models[model]
+    predictions = {}
+    for model_name in models.values():
         model = joblib.load(f"{model_name}.pkl")
         y_pred = model.predict(X_val)
-        mse = np.mean((y_val - y_pred) ** 2)
-        evaluate_results.append((model_name, mse))
+        predictions[model_name] = y_pred
+        evaluate_results.append(
+            (
+                model_name,
+                mean_squared_error(y_val, y_pred),
+                np.sqrt(mean_squared_error(y_val, y_pred)),
+                mean_absolute_error(y_val, y_pred),
+                r2_score(y_val, y_pred),
+            )
+        )
 
-    print("Training and Evaluation Results")
-    for model_name, mse in training_results:
-        print(f"{model_name}: {mse}")
-    for model_name, mse in evaluate_results:
-        print(f"{model_name}: {mse}")
+    print("Validation Results")
+    for model_name, mse, rmse, mae, r2 in evaluate_results:
+        print(
+            f"{model_name}: MSE={mse:.2f}, RMSE={rmse:.2f}, "
+            f"MAE={mae:.2f}, R2={r2:.3f}"
+        )
 
+    import matplotlib.pyplot as plt
+
+    plot_min = min(y_val.min(), *(pred.min() for pred in predictions.values()))
+    plot_max = max(y_val.max(), *(pred.max() for pred in predictions.values()))
+
+    figure, axes = plt.subplots(2, 2, figsize=(12, 10))
+    for axis, (model_name, _, rmse, _, _) in zip(
+        axes.flat, evaluate_results
+    ):
+        y_pred = predictions[model_name]
+        axis.scatter(y_val, y_pred, alpha=0.35, s=16)
+        axis.plot(
+            [plot_min, plot_max],
+            [plot_min, plot_max],
+            "r--",
+            label="Perfect prediction",
+        )
+        axis.set(
+            xlim=(plot_min, plot_max),
+            ylim=(plot_min, plot_max),
+            xlabel="Actual rented bike count",
+            ylabel="Predicted rented bike count",
+            title=f"{model_name} (RMSE={rmse:.1f})",
+        )
+        axis.legend()
+        axis.grid(alpha=0.2)
+    figure.suptitle("Actual vs. Predicted")
+    figure.tight_layout()
+
+    residual_figure, residual_axes = plt.subplots(2, 2, figsize=(12, 10))
+    for axis, (model_name, _, _, _, _) in zip(
+        residual_axes.flat, evaluate_results
+    ):
+        residuals = predictions[model_name] - y_val
+        axis.scatter(y_val, residuals, alpha=0.35, s=16)
+        axis.axhline(0, color="red", linestyle="--")
+        axis.set(
+            xlabel="Actual rented bike count",
+            ylabel="Prediction error (predicted - actual)",
+            title=f"{model_name} residuals",
+        )
+        axis.grid(alpha=0.2)
+    residual_figure.suptitle("Prediction Errors")
+    residual_figure.tight_layout()
+    plt.show()
+
+    # 
 
 if __name__ == "__main__":
     main()

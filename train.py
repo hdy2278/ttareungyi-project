@@ -8,7 +8,7 @@ import joblib
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 MODEL_DIR = Path(__file__).resolve().parent.parent
-PREPROCESSING_ENABLED = True # False
+PREPROCESSING_ENABLED = True
 TARGET_COLUMN = "Rented Bike Count"
 DATE_COLUMN = "Date"
 FEATURE_COLUMNS = [

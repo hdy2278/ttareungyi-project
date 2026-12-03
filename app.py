@@ -4,7 +4,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from main import (
+from train import (
     DATE_COLUMN,
     FEATURE_COLUMNS,
     MODEL_DIR,

@@ -2,11 +2,23 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import joblib
 
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 TARGET_COLUMN = "Rented Bike Count"
-REQUIRED_COLUMNS = {"Date", "Hour", TARGET_COLUMN}
+FEATURE_COLUMNS = [
+    "Hour",
+    "Temperature(C)",
+    "Humidity(%)",
+    "Wind speed (m/s)",
+    "Rainfall(mm)",
+    "Snowfall(cm)",
+    "Seasons",
+    "Holiday",
+    "Functioning Day",
+]
+REQUIRED_COLUMNS = set(FEATURE_COLUMNS + [TARGET_COLUMN])
 
 
 def load_dataset() -> pd.DataFrame:
@@ -35,48 +47,32 @@ def load_dataset() -> pd.DataFrame:
 def preprocess_data(
     dataframe: pd.DataFrame,
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    missing_columns = REQUIRED_COLUMNS.difference(dataframe.columns)
+    missing_columns = set(FEATURE_COLUMNS + [TARGET_COLUMN]).difference(
+        dataframe.columns
+    )
     if missing_columns:
         raise ValueError(f"Dataset is missing required columns: {sorted(missing_columns)}")
 
-    dates = pd.to_datetime(
-        dataframe["Date"],
-        format="%d/%m/%Y",
-        errors="coerce",
-    )
-    hours = pd.to_numeric(dataframe["Hour"], errors="coerce")
     target = pd.to_numeric(dataframe[TARGET_COLUMN], errors="coerce")
-
-    if dates.isna().any():
-        raise ValueError("Date contains missing or invalid values.")
-    if hours.isna().any() or ((hours < 0) | (hours >= 24)).any():
-        raise ValueError("Hour must contain numeric values from 0 to 23.")
     if target.isna().any():
         raise ValueError(f"{TARGET_COLUMN} contains missing or invalid values.")
 
-    features = dataframe.drop(
-        columns=["Date", "Hour", TARGET_COLUMN]
-    ).copy()
-    weekdays = dates.dt.day_of_week
-    months = dates.dt.month
-    features["Hour_sin"] = np.sin(2 * np.pi * hours / 24)
-    features["Hour_cos"] = np.cos(2 * np.pi * hours / 24)
-    features["Weekday_sin"] = np.sin(2 * np.pi * weekdays / 7)
-    features["Weekday_cos"] = np.cos(2 * np.pi * weekdays / 7)
-    features["Month_sin"] = np.sin(2 * np.pi * (months - 1) / 12)
-    features["Month_cos"] = np.cos(2 * np.pi * (months - 1) / 12)
+    features = dataframe[FEATURE_COLUMNS].copy()
 
     categorical_columns = [
         column
         for column in ("Seasons", "Holiday", "Functioning Day")
-        if column in features.columns
     ]
     for column in categorical_columns:
         features[column] = (
             features[column].astype("string").fillna("Unknown").astype(str)
         )
 
-    numeric_columns = features.select_dtypes(include=[np.number]).columns
+    numeric_columns = [
+        column
+        for column in FEATURE_COLUMNS
+        if column not in categorical_columns
+    ]
     features[numeric_columns] = features[numeric_columns].apply(
         pd.to_numeric, errors="coerce"
     )
@@ -106,6 +102,59 @@ def main() -> None:
     # 데이터 프리프로세싱 
     dataframe = load_dataset()
     X, y, feature_names = preprocess_data(dataframe)
+
+    # 모델 학습 (Linear Regression, Kernel Ridge Regression, Random Forest Regression)
+    from sklearn.model_selection import train_test_split
+
+    from sklearn.linear_model import LinearRegression
+    from sklearn.kernel_ridge import KernelRidge
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.preprocessing import StandardScaler
+
+    # seperate train and validation data
+    X_train, X_val, y_train, y_val = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )
+
+    scaler = StandardScaler()
+    X_train = scaler.fit_transform(X_train)
+    X_val = scaler.transform(X_val)
+    joblib.dump(scaler, "StandardScaler.pkl")
+
+    # train the model
+    models = {
+        LinearRegression(): "Linear Regression",
+        KernelRidge(): "Kernel Ridge Regression",
+        RandomForestRegressor(random_state=42): "Random Forest Regression",
+    }
+
+    training_results = []
+    params = []
+    for model in models:
+        model_name = models[model]
+        model.fit(X_train, y_train)
+        y_pred = model.predict(X_val)
+        mse = np.mean((y_val - y_pred) ** 2)
+        training_results.append((model_name, mse))
+        # save model parameter using joblib
+        params.append(joblib.dump(model, f"{model_name}.pkl"))
+
+    # evaluation process
+    evaluate_results = []
+    for model in models:
+        # load the paramter
+        model_name = models[model]
+        model = joblib.load(f"{model_name}.pkl")
+        y_pred = model.predict(X_val)
+        mse = np.mean((y_val - y_pred) ** 2)
+        evaluate_results.append((model_name, mse))
+
+    print("Training and Evaluation Results")
+    for model_name, mse in training_results:
+        print(f"{model_name}: {mse}")
+    for model_name, mse in evaluate_results:
+        print(f"{model_name}: {mse}")
+
 
 if __name__ == "__main__":
     main()
